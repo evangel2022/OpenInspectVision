@@ -35,6 +35,26 @@ from .types import Detection, FrameMetrics, FrameResult
 
 log = logging.getLogger(__name__)
 
+#: Longest edge of the *preview* frame sent over the WebSocket (OIV-010 M1).
+#: Inference always uses the original frame; only the displayed frame is scaled,
+#: so a 4K or 4000x3000 source no longer exceeds the transport budget.
+PREVIEW_MAX_EDGE = 1920
+
+#: Lowest producer rate the adaptive pacing (OIV-010 M4) will slow down to when
+#: the consumer cannot keep up. Bounded below so a congested queue degrades
+#: smoothly instead of stalling.
+MIN_TARGET_FPS = 5.0
+
+#: Successive preview budgets tried when the encoded preview still exceeds the
+#: transport limit. Scaling is preferred over lowering JPEG quality (OIV-010 M1);
+#: the ladder is bounded so a pathological frame cannot spin.
+PREVIEW_FALLBACK_EDGES = (1280, 960, 640)
+
+#: Base64 characters allowed for one preview frame. ``vision_runtime`` owns the
+#: authoritative constant; the pipeline uses the same number so it can scale down
+#: *before* the transport layer would have to drop the image (OIV-010 M2).
+TRANSPORT_BASE64_LIMIT = 260_000
+
 # Box colours (RGB) shared with the frontend palette order.
 COLORS = [
     (0.79, 0.14, 185 / 255),
@@ -86,6 +106,10 @@ class PipelineStats:
     backend: Optional[str] = None
     detection_count: int = 0
     loops: int = 0
+    # Effective producer rate after adaptive pacing (OIV-010 M4). Equals
+    # ``targetFps`` when the consumer keeps up; lower while throttling.
+    pacing_fps: float = 0.0
+    min_fps: float = 0.0
     first_frame_at: Optional[str] = None
     updated_at: Optional[str] = None
     # Rolling latency windows (ms) — measured, not estimated.
@@ -113,6 +137,8 @@ class PipelineStats:
             "detectionCount": self.detection_count,
             "firstFrameAt": self.first_frame_at,
             "updatedAt": self.updated_at,
+            "pacingFps": round(self.pacing_fps, 2),
+            "minFps": round(self.min_fps, 2),
             "inferenceLatencyMs": _summary(self.inference_ms_window[-window:]),
             "endToEndLatencyMs": _summary(self.e2e_ms_window[-window:]),
             "queueAgeMs": _summary(self.queue_age_ms_window[-window:]),
@@ -152,6 +178,8 @@ class VideoPipeline:
         annotate: bool = True,
         prefer_h264: bool = False,
         loop: bool = False,
+        preview_max_edge: int = PREVIEW_MAX_EDGE,
+        min_fps: float = MIN_TARGET_FPS,
     ) -> None:
         if queue_capacity < 1:
             raise ValueError("queue_capacity must be >= 1")
@@ -163,6 +191,12 @@ class VideoPipeline:
         self.jpeg_quality = jpeg_quality
         self.annotate = annotate
         self.loop = loop
+        #: Longest edge of the transported preview frame (inference is unaffected).
+        self.preview_max_edge = preview_max_edge
+        #: Base64 character budget for one preview frame. Kept in sync with
+        #: ``vision_runtime.MAX_JPEG_B64`` (the enforcement point); the pipeline
+        #: applies it early so it can downscale instead of dropping the image.
+        self.transport_limit = TRANSPORT_BASE64_LIMIT
         #: Still-image source: the decoded frame is cached and re-served every read.
         self._image_frame: "np.ndarray | None" = None
         self.encoder = FrameEncoder(prefer_h264=prefer_h264) if annotate else None
@@ -173,6 +207,11 @@ class VideoPipeline:
         # budget (default 20 fps, OIV-002 target is >= 15) instead of flooding
         # the bounded queue and forcing drop-oldest on every frame.
         self.target_fps = target_fps if target_fps and target_fps > 0 else 20.0
+        #: Lower bound the adaptive pacing may slow down to (OIV-010 M4). Kept
+        #: well above 0 so a congested queue degrades smoothly instead of
+        #: stalling the preview completely.
+        self.min_fps = min(max(1.0, min_fps), self.target_fps)
+        self._pacing_fps: float = self.target_fps
         self.stats = PipelineStats(
             session_id=self.session_id,
             queue_capacity=queue_capacity,
@@ -286,7 +325,6 @@ class VideoPipeline:
         return self._cap.read()
 
     def _producer(self, gen: int) -> None:
-        interval = 1.0 / self.target_fps if self.target_fps and self.target_fps > 0 else 0.0
         next_due = time.perf_counter()
         loops = 0
         try:
@@ -322,11 +360,20 @@ class VideoPipeline:
                     source_ts=cap_end - (self._first_frame_time or cap_end),
                 )
                 self._offer(packet)
+                # Adaptive pacing (OIV-010 M4): recompute the interval from the
+                # current queue depth each frame so a slow consumer slows the
+                # producer instead of building an unbounded backlog.
+                interval = self._pacing_interval()
                 if interval:
                     next_due += interval
                     sleep_for = next_due - time.perf_counter()
                     if sleep_for > 0:
                         time.sleep(sleep_for)
+                    else:
+                        # Fell behind (e.g. the consumer stalled): resynchronise
+                        # the schedule instead of bursting to catch up, which
+                        # would defeat the pacing entirely.
+                        next_due = time.perf_counter()
         except Exception as exc:  # noqa: BLE001 - surface pipeline errors to the UI
             log.exception("capture thread crashed")
             self._fail(gen, "capture_error", str(exc))
@@ -348,6 +395,73 @@ class VideoPipeline:
                     pass
         self.stats.queue_depth = self.queue.qsize()
         self.stats.queue_max_depth = max(self.stats.queue_max_depth, self.stats.queue_depth)
+
+    # ---------------------------------------------- preview encoding (M1/M2)
+    def _encode_preview(
+        self, frame: np.ndarray, detections: list[Detection]
+    ) -> tuple[np.ndarray, str, str, Optional[int], Optional[int], bool]:
+        """Encode the annotated *preview* of ``frame`` within the transport budget.
+
+        Scaling is preferred over reducing JPEG quality: quality is left at the
+        configured value and, if the encoded preview is still too large, the
+        preview is re-rendered at progressively smaller budgets. Returns
+        ``(annotated, jpeg_b64, mime, preview_w, preview_h, scaled)``; ``jpeg``
+        may be empty when even the smallest budget did not fit (the caller then
+        reports the drop through ``imageDropped``).
+        """
+        source_h, source_w = frame.shape[:2]
+        budgets = [self.preview_max_edge, *PREVIEW_FALLBACK_EDGES]
+        budgets = [b for b in budgets if b <= max(source_w, source_h)]
+        if not budgets:
+            budgets = [self.preview_max_edge]
+        jpeg = ""
+        annotated = frame
+        for budget in budgets:
+            preview = _preview_frame(frame, budget)
+            ph, pw = preview.shape[:2]
+            annotated = draw_detections(preview, detections)
+            jpeg = self.encoder.encode(annotated) or ""
+            if jpeg and len(jpeg) <= self.transport_limit:
+                scaled = (pw, ph) != (source_w, source_h)
+                return annotated, jpeg, self.encoder.mime, int(pw), int(ph), scaled
+        # Even the smallest preview did not fit: report the true dimensions of
+        # what we tried so the operator can act, and let the runtime log it.
+        ph, pw = annotated.shape[:2]
+        return annotated, "", self.encoder.mime, int(pw), int(ph), (pw, ph) != (source_w, source_h)
+
+    # --------------------------------------------------- adaptive pacing (M4)
+    def _pacing_interval(self) -> float:
+        """Current producer interval, adapting to how full the queue is.
+
+        Simple, explainable controller (no PID, no history fitting):
+
+        * queue **empty**        -> consumer keeps up: pace at ``target_fps``
+          (never faster, preserving the documented 20 fps behaviour).
+        * queue **half full**    -> slow the producer proportionally, down to
+          ``min_fps`` when the queue is completely full.
+        * queue **full**         -> pace at ``min_fps`` *and* record that the
+          source is being throttled, which is what shows up as ``pacingFps``.
+
+        Because the interval only ever *lengthens* beyond the base rate, the
+        producer can never run away from the consumer: the queue stays bounded
+        and the drop-oldest policy remains the backstop.
+        """
+        base = 1.0 / self.target_fps if self.target_fps > 0 else 0.0
+        if base <= 0:
+            return 0.0
+        capacity = self.queue_capacity
+        if capacity <= 1:
+            return base
+        depth = self.queue.qsize()
+        if depth <= 0:
+            self._pacing_fps = self.target_fps
+            return base
+        # 0 .. 1 : how congested the queue is
+        congestion = min(1.0, depth / capacity)
+        effective = self.target_fps * (1.0 - congestion * (1.0 - self.min_fps / self.target_fps))
+        effective = max(self.min_fps, min(self.target_fps, effective))
+        self._pacing_fps = effective
+        return 1.0 / effective
 
     def _consumer(self, gen: int) -> None:
         while not self._stop_event.is_set() and gen == self._generation:
@@ -408,6 +522,10 @@ class VideoPipeline:
                     self._fps_value = inst if self._fps_value == 0 else self._fps_value * 0.8 + inst * 0.2
             self._last_processed_time = now
             self.stats.fps = self._fps_value
+            # expose the adaptive pacing (M4) so the UI can explain a slower
+            # producer rate instead of it looking like a regression
+            self.stats.pacing_fps = self._pacing_fps
+            self.stats.min_fps = self.min_fps
             self.stats.state = "running" if not self._paused.is_set() else "paused"
             self.stats.updated_at = _now_iso()
             if self.stats.first_frame_at is None:
@@ -421,10 +539,16 @@ class VideoPipeline:
             status = "error"
         jpeg = ""
         mime = "image/jpeg"
+        preview_w: Optional[int] = None
+        preview_h: Optional[int] = None
+        preview_scaled = False
         if self.annotate and self.encoder is not None:
-            annotated = draw_detections(packet.frame, result.detections)
-            jpeg = self.encoder.encode(annotated) or ""
-            mime = self.encoder.mime
+            # Inference used ``packet.frame`` untouched. Only the *preview* is
+            # downscaled, and because boxes are normalised the overlay stays
+            # aligned with the targets without any coordinate remapping.
+            annotated, jpeg, mime, preview_w, preview_h, preview_scaled = self._encode_preview(
+                packet.frame, result.detections
+            )
 
         frame_result = FrameResult(
             frame_id=packet.frame_id,
@@ -451,6 +575,9 @@ class VideoPipeline:
             error=result.error,
             frame_jpeg_b64=jpeg or None,
             frame_mime=mime,
+            preview_width=preview_w,
+            preview_height=preview_h,
+            preview_scaled=preview_scaled,
         )
         self.publish(frame_result, jpeg or None)
 
@@ -486,8 +613,38 @@ class VideoPipeline:
             self.on_error(code, message)
 
 
+def plan_preview_size(width: int, height: int, max_edge: int = PREVIEW_MAX_EDGE) -> tuple[int, int]:
+    """Return the preview ``(w, h)`` for a source frame.
+
+    Aspect ratio is preserved and small frames are never upscaled.
+    """
+    longest = max(width, height)
+    if longest <= max_edge or longest <= 0:
+        return width, height
+    scale = max_edge / longest
+    return max(1, int(round(width * scale))), max(1, int(round(height * scale)))
+
+
+def _preview_frame(frame: np.ndarray, max_edge: int = PREVIEW_MAX_EDGE) -> np.ndarray:
+    """Downscale a frame for transport (never upscales)."""
+    h, w = frame.shape[:2]
+    pw, ph = plan_preview_size(w, h, max_edge)
+    if (pw, ph) == (w, h):
+        return frame
+    # INTER_AREA is the correct choice for downscaling: it averages source pixels
+    # instead of point-sampling, which avoids aliasing on the detection boxes.
+    return cv2.resize(frame, (pw, ph), interpolation=cv2.INTER_AREA)
+
+
 def draw_detections(frame: np.ndarray, detections: list[Detection]) -> np.ndarray:
-    """Draw labelled boxes on a copy of the frame (BGR)."""
+    """Draw labelled boxes on a copy of the frame (BGR).
+
+    Boxes are normalised (0..1), so drawing on a resized preview places them
+    correctly without any coordinate conversion — callers only need to pass a
+    frame with the *same aspect ratio* as the one the model saw. This is how the
+    preview path keeps boxes aligned after downscaling: the preview is an exact
+    proportional scale of the original.
+    """
     out = frame.copy()
     h, w = out.shape[:2]
     for det in detections:

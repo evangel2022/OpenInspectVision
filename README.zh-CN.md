@@ -2,6 +2,15 @@
 
 **边缘优先的机器人视觉平台 · 工业智能工作台（Industrial Intelligence Workstation）**
 
+**作者：Lei Meng** · **联系方式：[evangel2022@163.com](mailto:evangel2022@163.com)**
+
+> 面向工业现场的机器人视觉巡检平台：对实时或录像画面运行真实目标检测，查看模型实际识别了什么，
+> 把发现的问题纳入巡检闭环，并导出可追溯的证据——全部在单台离线边缘设备上完成。
+
+![ANYmal 巡检机器人行走在高压变电站中](docs/assets/readme/inspection-robot-anymal.jpg)
+
+<sub>照片：**Cvoellmy**，来源 [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Anymal-robot-inspection-power-grid.jpg)，许可 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0)；已等比缩放至宽 2000 px，保留完整画面，未裁剪。**仅为工业巡检场景示意图：这并非本项目所控制或集成的机器人。** 详见[图片来源说明](docs/assets/readme/IMAGE_CREDITS.md)。</sub>
+
 OpenInspect Vision 是一个面向自主巡检的开源、可离线运行的平台：专业级工业控制台 + 真实本地计算机视觉引擎
 （OpenCV + ONNX Runtime）+ 巡检业务闭环（路线 → 任务 → 事件 → 证据 → 报告），全部在单台设备上运行。
 
@@ -11,12 +20,105 @@ OpenInspect Vision 是一个面向自主巡检的开源、可离线运行的平�
 | **状态** | **Phase 4 完成 —— 0.1.0 发布候选版本**（视觉引擎 + 持久化巡检闭环 + 运行时加固） |
 | **定位** | 边缘优先 · 离线优先 · 不依赖 ROS · 模型无关 · 性能优先 |
 | **许可证** | 代码 MIT；模型权重 Apache-2.0，审计记录见 [MODEL_LICENSES.md](MODEL_LICENSES.md) |
+| **作者** | **Lei Meng** —— [evangel2022@163.com](mailto:evangel2022@163.com) |
 
 > **真实性约定**：每条记录都带有数据来源标识 —— `model_inference`（真实模型推理）、`manual`（人工录入）、
 > `simulation`（仿真/演示数据）。检测与巡检事件由真实 ONNX Runtime 推理写入；人工发现标记为 `manual`；
 > 演示数据标记为 `simulation`。无法测量的指标一律存为 `null`，绝不用估算值填充。
 
 ---
+
+## 实际运行效果
+
+![Live Vision 对真实 1080p 街景视频进行实时检测](docs/assets/readme/02-live-vision-real-scene.png)
+
+*Live Vision 处理一段**真实 1080p 街景视频**（CC0，来源 Wikimedia Commons），运行真实 CPU 检测模型：
+5 个 `person` 检测，置信度 0.60–0.97，处理帧率 15.0 FPS，端到端 P95 为 38.0 ms，并显示分阶段耗时与
+有界队列状态。检测框由服务端依据 ONNX Runtime 输出绘制，并非人工标注。截图取自实际运行中的实例，
+详见[图片来源说明](docs/assets/readme/IMAGE_CREDITS.md)。*
+
+| 系统总览 | 巡检任务 |
+|---|---|
+| ![实际运行的系统总览](docs/assets/readme/01-overview.png) | ![巡检任务与运行记录](docs/assets/readme/03-inspection.png) |
+
+| 事件管理 | 巡检报告 |
+|---|---|
+| ![带处理状态的巡检事件](docs/assets/readme/04-events.png) | ![巡检统计与报告](docs/assets/readme/05-reports.png) |
+
+以上 5 张截图均来自同一个实际运行中的实例（真实 SQLite 记录、真实推理运行）。
+`screenshots/` 目录保留 OIV-007 时期的历史截图，其中部分使用项目的**合成**演示素材，因此不再嵌入本页。
+
+---
+
+## 主要能力
+
+| 能力 | 说明 |
+|---|---|
+| **实时视觉** | 基于 ONNX Runtime 的图片/视频真实推理，经 WebSocket 推送到控制台 |
+| **巡检闭环** | 路线 → 任务 → 运行 → 事件，全部持久化在 SQLite |
+| **证据与报告** | 单次运行报告，支持 CSV/JSON 导出与事件分类统计 |
+| **边缘优先** | 单机离线运行，无需云服务，不依赖 ROS |
+
+---
+
+## 架构概览
+
+```
+摄像头 / 文件 ──► SourceManager ──► 有界队列 ──► InferenceWorker ──► Detector (ONNX Runtime, CPU)
+                                        │                                    │
+                                        └────────── VideoPipeline ───────────┘
+                                                        │
+                          FastAPI REST + WebSocket ◄────┴────► SQLite（任务/运行/事件/报告）
+                                                        │
+                                                 React 控制台（Vite）
+```
+
+引擎与模型解耦：检测器适配器封装 ONNX Runtime，模型注册表在加载前校验权重（SHA-256）与许可证。
+
+---
+
+## 产品截图
+
+完整历史截图见 [`docs/screenshots/`](docs/screenshots/)。
+
+### 巡检任务 —— 持久化任务与运行记录
+
+![巡检页面中的持久化任务](docs/screenshots/15-inspection-persisted.png)
+
+*任务保存在本地 SQLite 数据库中，支持服务端筛选；右侧为所选任务详情（来源标识 `manual`）与实测运行历史。*
+
+### 事件 —— 巡检事件登记簿
+
+![事件页面中的持久化巡检事件](docs/screenshots/16-events-persisted.png)
+
+*真实推理产生的事件（`MODEL INFERENCE`）与人工录入的发现（`MANUAL ENTRY`）并列展示，含严重级别、
+处置状态、筛选、分页与详情面板。*
+
+### 报告 —— 实测结果与导出
+
+![报告页面的单次巡检报告](docs/screenshots/17-reports-run.png)
+
+*单次运行报告：实测统计（处理帧数、帧率、P95 推理与端到端延迟）、所用输入源与模型，以及 CSV / JSON 导出按钮。*
+
+### 模型与设备 —— 完整性与 CPU 推理
+
+![模型与设备页面的模型注册表与后端矩阵](docs/screenshots/20-models-integrity.png)
+
+*持久化的模型注册表（完整性 + 许可证校验）、执行后端矩阵（CPU 可用；CUDA / TensorRT / OpenVINO 均如实标注
+不可用及原因），以及数据库备份面板。*
+
+### 更多界面
+
+| 界面 | 内容 |
+|---|---|
+| [系统健康](docs/screenshots/19-overview-health.png) | Overview 页面的启动检查、模型目录、数据库与磁盘状态 |
+| [模型基准测试](docs/screenshots/14-models-benchmark.png) | 冷启动与预热推理耗时对比 |
+| [响应式布局](docs/screenshots/07-responsive-900.png) | 900 px 宽度下的控制台布局 |
+| [离线模式](docs/screenshots/10-offline-overview.png) | 边缘服务停止时的控制台状态 |
+
+> `docs/screenshots/` 中的部分历史截图使用了项目的**合成**演示素材（`demo-synthetic.mp4`、
+> `demo-scene-wide.png`）。这些是程序化渲染的画面，**并非真实场景**，因此有意**不**嵌入本页。
+> 每张图片的出处见[图片来源说明](docs/assets/readme/IMAGE_CREDITS.md)。
 
 ## Phase 4 已实现（发布候选）
 
@@ -123,11 +225,14 @@ PyAV wheel 内置的 GPL 组件（libx264/libx265）在默认配置下**不会�
 ### 安装（一次）
 
 ```powershell
-cd E:\AI-Robot\OpenInspectVision
+# 进入克隆后的仓库目录（位置任意，后续命令均为相对路径）
+cd OpenInspectVision
 
 # 1) 后端：独立虚拟环境 + 固定版本依赖
-$py312 = "<你的 Python 3.12 路径>\python.exe"
-& $py312 -m venv backend\.venv
+#    使用 PATH 中已有的 Python 3.12 启动器；若没有，确保 python 即为 3.12
+$py312 = (Get-Command py -ErrorAction SilentlyContinue)
+if ($py312) { & py -3.12 -m venv backend\.venv }
+else        { python -m venv backend\.venv }   # 要求 python 为 3.12
 backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
 
 # 2) 模型权重（已通过许可证审核，下载后校验 SHA-256）
@@ -260,6 +365,10 @@ FastAPI 边缘服务（仅回环）
 | `OIV_EVENTS_MIN_CONFIDENCE` | `0.60` | 可写入巡检事件的最低检测置信度 |
 | `OIV_EVENTS_MIN_INTERVAL_SEC` | `30` | 同一运行内同标签事件的去抖窗口 |
 | `OIV_SEED_DEMO_DATA` | `0` | 在空数据库上写入演示数据（`provenance=simulation`） |
+
+## 作者
+
+**Lei Meng** —— [evangel2022@163.com](mailto:evangel2022@163.com)
 
 ## 许可证
 

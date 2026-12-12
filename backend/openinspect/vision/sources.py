@@ -19,6 +19,7 @@ import cv2
 import numpy as np
 
 from .types import SourceDescriptor
+from .media_metadata import resolve_media_metadata
 
 log = logging.getLogger(__name__)
 
@@ -105,6 +106,14 @@ class SourceStore:
             file_name=name,
             size_bytes=len(payload),
             imported_at=_now(),
+            # a still image has exactly one frame and no time base
+            container_frame_count=None,
+            decoded_frame_count=1,
+            fps_source="unavailable",
+            frame_count_source="decoded",
+            duration_source="unavailable",
+            metadata_confidence="verified",
+            metadata_warnings=[],
         )
         self._sources[sid] = ImportedSource(desc, path)
         log.info("imported image %s (%dx%d, %d bytes)", name, w, h, len(payload))
@@ -122,17 +131,24 @@ class SourceStore:
                 raise SourceError("decode_failed", "OpenCV could not open the video container (corrupt or unsupported codec)")
             w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
             h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
-            fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
-            frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
             ok, frame = cap.read()
             if not ok or frame is None:
                 raise SourceError("decode_failed", "the video contains no decodable frames")
             h, w = frame.shape[:2]
             if w > MAX_DIMENSION or h > MAX_DIMENSION:
                 raise SourceError("dimensions", f"video {w}x{h} exceeds the {MAX_DIMENSION}px dimension limit")
-            if not fps or fps <= 0 or fps > 240:
-                fps = 25.0
-            duration = (frames / fps) if frames > 0 else None
+            # Container FPS / frame count are frequently wrong (e.g. a WebM muxer
+            # exposing a millisecond time base as 1000 fps / 15125 frames). Resolve
+            # them against presentation timestamps and keep the provenance.
+            meta = resolve_media_metadata(cap)
+            if meta.warnings:
+                log.warning(
+                    "video %s metadata issues: %s (confidence=%s)",
+                    name,
+                    "; ".join(meta.warnings),
+                    meta.metadata_confidence,
+                    extra={"component": "sources", "error_code": "metadata_suspicious"},
+                )
         finally:
             cap.release()
         sid = path.parent.name
@@ -142,15 +158,26 @@ class SourceStore:
             kind="video",
             width=int(w),
             height=int(h),
-            fps=round(fps, 3),
-            duration_sec=round(duration, 3) if duration else None,
-            frame_count=frames if frames > 0 else None,
             file_name=name,
             size_bytes=len(payload),
             imported_at=_now(),
+            **meta.as_kwargs(),
         )
         self._sources[sid] = ImportedSource(desc, path)
-        log.info("imported video %s (%dx%d, %.2f fps, %s frames)", name, w, h, fps, frames)
+        log.info(
+            "imported video %s (%dx%d, fps=%s/%s, frames=%s/%s, duration=%ss/%s, confidence=%s)",
+            name,
+            w,
+            h,
+            desc.fps,
+            desc.fps_source,
+            desc.frame_count,
+            desc.frame_count_source,
+            desc.duration_sec,
+            desc.duration_source,
+            desc.metadata_confidence,
+            extra={"component": "sources"},
+        )
         return desc
 
     # ------------------------------------------------------------------ access

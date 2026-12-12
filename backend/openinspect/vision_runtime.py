@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -21,8 +22,15 @@ from .vision.sources import SourceError, SourceStore
 
 log = logging.getLogger(__name__)
 
-# Max annotated-frame size pushed to browsers (base64 chars ≈ 1.33 × JPEG bytes).
+# Max annotated-frame size pushed to browsers, measured in **base64 characters**
+# (≈ 1.33 × JPEG bytes), not raw JPEG bytes. OIV-010 M2: the preview is now
+# downscaled before encoding, so this should only trigger for pathological cases;
+# when it does, it is logged once per interval instead of once per frame.
 MAX_JPEG_B64 = 260_000
+
+#: Minimum seconds between two "frame dropped for transport" warnings, so a
+#: source that overflows on every frame cannot flood the log (OIV-010 M2).
+TRANSPORT_WARN_INTERVAL_S = 5.0
 
 
 def _now() -> str:
@@ -54,6 +62,10 @@ class VisionRuntime:
         self._pipeline: Optional[VideoPipeline] = None
         self._last_error: Optional[str] = None
         self._last_pipeline_stats: Optional[dict[str, Any]] = None
+        # Transport-budget telemetry (OIV-010 M2): last warning time (monotonic)
+        # and how many frames were dropped since that warning.
+        self._last_transport_warn: float = 0.0
+        self._transport_dropped_frames: int = 0
 
     # ---------------------------------------------------------- listener hooks
     def attach_listener(self, listener: Any) -> None:
@@ -126,10 +138,16 @@ class VisionRuntime:
 
     # --------------------------------------------------------------- session
     def _to_wire(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Camera JSON, trim per-frame metrics, and drop the image if too heavy.
+        """Trim per-frame metrics and enforce the transport budget (OIV-010 M2).
 
-        The WebSocket must never let one client clog the loop: an oversized
-        annotated JPEG is dropped without dropping the detections.
+        The limit applies to the **base64 character count** of the annotated
+        preview. With M1 in place the preview is already downscaled, so exceeding
+        the budget is exceptional; it is still checked here because it is the
+        single point through which every frame reaches the browser.
+
+        A frame that cannot be transported is never dropped silently: the payload
+        carries ``imageDropped`` + ``imageDroppedReason`` (detections still
+        arrive) and a rate-limited structured warning is logged.
         """
         wire = dict(payload)
         metrics = wire.get("metrics") or {}
@@ -137,11 +155,52 @@ class VisionRuntime:
         for key in ("inferenceLatencyMs", "endToEndLatencyMs", "fps"):
             if isinstance(wire.get(key), (int, float)):
                 wire[key] = round(float(wire[key]), 3)
+
         jpeg = wire.get("frameJpeg")
-        if jpeg and len(jpeg) > MAX_JPEG_B64:
-            wire["frameJpeg"] = None
-            wire["imageDropped"] = True
+        if not jpeg:
+            return wire
+        chars = len(jpeg)
+        if chars <= MAX_JPEG_B64:
+            # successful transport after (possibly) scaling: never log an error
+            self._transport_dropped_frames = 0
+            return wire
+
+        wire["frameJpeg"] = None
+        wire["imageDropped"] = True
+        wire["imageDroppedReason"] = "preview_exceeds_transport_budget"
+        self._transport_dropped_frames += 1
+        self._log_transport_overflow(wire, chars)
         return wire
+
+    def _log_transport_overflow(self, wire: dict[str, Any], chars: int) -> None:
+        """Rate-limited, structured warning for an untransportable frame."""
+        now = time.monotonic()
+        if now - self._last_transport_warn < TRANSPORT_WARN_INTERVAL_S:
+            return
+        self._last_transport_warn = now
+        log.warning(
+            "frame preview exceeds the transport budget and was not sent: "
+            "base64Chars=%d limit=%d preview=%sx%s source_frame_id=%s "
+            "dropped_since_last_warning=%d",
+            chars,
+            MAX_JPEG_B64,
+            wire.get("previewWidth"),
+            wire.get("previewHeight"),
+            wire.get("frameId"),
+            self._transport_dropped_frames,
+            extra={
+                "component": "vision_runtime",
+                "error_code": "preview_transport_overflow",
+                "limit_kind": "base64_chars",
+                "frame_id": wire.get("frameId"),
+                "preview_width": wire.get("previewWidth"),
+                "preview_height": wire.get("previewHeight"),
+                "base64_chars": chars,
+                "jpeg_bytes": int(chars * 3 / 4),
+                "limit": MAX_JPEG_B64,
+                "policy": "dropped_with_detections_preserved",
+            },
+        )
 
     def _on_publish(self, frame, jpeg: Optional[str]) -> None:
         payload = frame.to_dict()

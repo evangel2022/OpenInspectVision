@@ -57,7 +57,19 @@ class Detection:
 
 @dataclass
 class SourceDescriptor:
-    """A vision input that has been imported and validated."""
+    """A vision input that has been imported and validated.
+
+    Container metadata is not always trustworthy: some WebM/VP8 muxers report a
+    millisecond time base as both FPS and frame count (see OIV-008/OIV-009). The
+    ``metadata*`` fields therefore record *where each value came from* and how
+    much it should be trusted, instead of silently substituting a guess.
+
+    Three frame counts are deliberately kept apart:
+
+    * ``container_frame_count``  - what the container claims (may be wrong/absent)
+    * ``decoded_frame_count``    - how many frames actually decoded during import
+    * (runtime) ``framesProcessed`` - reported by the pipeline, never stored here
+    """
 
     id: str
     name: str
@@ -71,6 +83,14 @@ class SourceDescriptor:
     size_bytes: int
     imported_at: str
     provenance: Provenance = "model_inference"
+    # --- metadata provenance (OIV-010 M3) -----------------------------------
+    container_frame_count: Optional[int] = None
+    decoded_frame_count: Optional[int] = None
+    fps_source: str = "unknown"          # container | pts | unavailable
+    frame_count_source: str = "unknown"  # container | pts | decoded | unavailable
+    duration_source: str = "unknown"     # pts | container | unavailable
+    metadata_confidence: str = "unknown"  # verified | estimated | unavailable
+    metadata_warnings: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -86,6 +106,14 @@ class SourceDescriptor:
             "sizeBytes": self.size_bytes,
             "importedAt": self.imported_at,
             "provenance": self.provenance,
+            # additive fields (backwards compatible: existing clients ignore them)
+            "containerFrameCount": self.container_frame_count,
+            "decodedFrameCount": self.decoded_frame_count,
+            "fpsSource": self.fps_source,
+            "frameCountSource": self.frame_count_source,
+            "durationSource": self.duration_source,
+            "metadataConfidence": self.metadata_confidence,
+            "metadataWarnings": list(self.metadata_warnings),
         }
 
 
@@ -156,6 +184,15 @@ class FrameResult:
     frame_jpeg_b64: Optional[str] = field(default=None, repr=False)
     # MIME type of the attached frame (H.264 access unit or JPEG).
     frame_mime: Optional[str] = None
+    # Dimensions of the transported preview (may be smaller than the source when
+    # the source exceeded the preview budget; detections stay normalised so the
+    # client maps them onto whatever it displays).
+    preview_width: Optional[int] = None
+    preview_height: Optional[int] = None
+    preview_scaled: bool = False
+    # Set when the encoded preview still had to be discarded for transport.
+    image_dropped: bool = False
+    image_dropped_reason: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -178,6 +215,14 @@ class FrameResult:
         }
         if self.error:
             payload["error"] = self.error
+        if self.preview_width is not None and self.preview_height is not None:
+            payload["previewWidth"] = self.preview_width
+            payload["previewHeight"] = self.preview_height
+            payload["previewScaled"] = self.preview_scaled
+        if self.image_dropped:
+            payload["imageDropped"] = True
+            if self.image_dropped_reason:
+                payload["imageDroppedReason"] = self.image_dropped_reason
         if self.frame_jpeg_b64:
             payload["frameJpeg"] = self.frame_jpeg_b64
             payload["frameMime"] = self.frame_mime or "image/jpeg"

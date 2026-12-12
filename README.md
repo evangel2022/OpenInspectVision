@@ -2,6 +2,16 @@
 
 **Edge-First Robotics Vision Platform — Industrial Intelligence Workstation**
 
+**Created by Lei Meng** · **Contact: [evangel2022@163.com](mailto:evangel2022@163.com)**
+
+> A robot-ready vision inspection platform for industrial sites: run real object detection on live
+> or recorded camera feeds, review what the model saw, track findings through an inspection workflow,
+> and export the evidence — entirely on one offline edge machine.
+
+![ANYmal inspection robot walking through a high-voltage substation](docs/assets/readme/inspection-robot-anymal.jpg)
+
+<sub>Photo: **Cvoellmy**, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Anymal-robot-inspection-power-grid.jpg), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0) — downscaled to 2000 px wide, full frame retained, no crop. **Illustrative scene only: this is *not* a robot OpenInspect Vision controls or integrates with.** See [image credits](docs/assets/readme/IMAGE_CREDITS.md).</sub>
+
 OpenInspect Vision is an open, offline-capable platform for autonomous inspection: a professional
 industrial console, a real local computer-vision engine (OpenCV + ONNX Runtime), and an inspection
 workflow (routes → tasks → events → evidence → reports) that runs entirely on one machine.
@@ -12,6 +22,7 @@ workflow (routes → tasks → events → evidence → reports) that runs entire
 | **Status** | **Phase 4 complete — release candidate 0.1.0** (vision engine + persisted workflow + hardened runtime) |
 | **Positioning** | Edge-First · Offline-First · ROS-Free · Model-Agnostic · Performance-First |
 | **License** | MIT (code). Model weights: Apache-2.0, verified in [MODEL_LICENSES.md](MODEL_LICENSES.md) |
+| **Author** | **Lei Meng** — [evangel2022@163.com](mailto:evangel2022@163.com) |
 
 > **Honesty contract.** Every record carries a provenance value — `model_inference`, `manual` or
 > `simulation`. Detections and inspection events are written from real ONNX Runtime executions on
@@ -19,6 +30,112 @@ workflow (routes → tasks → events → evidence → reports) that runs entire
 > Missing measurements are stored as `null`, never estimated.
 
 ---
+
+## See it running
+
+![Live Vision running real detection on a real 1080p street video](docs/assets/readme/02-live-vision-real-scene.png)
+
+*Live Vision on a **real 1080p street video** (CC0, Wikimedia Commons) with the real CPU detector:
+5 `person` detections at 0.60–0.97 confidence, 15.0 processing FPS, 38.0 ms end-to-end P95, per-stage
+timing and the bounded-queue state. The boxes are drawn by the server from ONNX Runtime output — they
+are not mocked up. Screenshot captured from a running instance; see
+[image credits](docs/assets/readme/IMAGE_CREDITS.md).*
+
+| Overview | Inspection |
+|---|---|
+| ![Overview of the running system](docs/assets/readme/01-overview.png) | ![Inspection tasks and runs](docs/assets/readme/03-inspection.png) |
+
+| Events | Reports |
+|---|---|
+| ![Inspection events with handling state](docs/assets/readme/04-events.png) | ![Inspection reports and statistics](docs/assets/readme/05-reports.png) |
+
+All five screenshots come from the same live instance (real SQLite rows, real inference runs).
+`screenshots/` keeps the historical OIV-007 set; several of those use the project's **synthetic**
+demo media and are no longer embedded here.
+
+---
+
+## What it does
+
+| Capability | What you get |
+|---|---|
+| **Live vision** | Real ONNX Runtime inference on images and video, streamed to the console over WebSocket |
+| **Inspection workflow** | Routes → tasks → runs → events, all persisted in SQLite |
+| **Evidence & reporting** | Per-run reports with CSV/JSON export, statistics over event categories |
+| **Edge-first** | Runs fully offline on one machine, no cloud service and no ROS dependency |
+
+---
+
+## Architecture at a glance
+
+```
+camera / file ──► SourceManager ──► bounded queue ──► InferenceWorker ──► Detector (ONNX Runtime, CPU)
+                                          │                                      │
+                                          └────────── VideoPipeline ─────────────┘
+                                                          │
+                            FastAPI REST + WebSocket ◄────┴────► SQLite (tasks, runs, events, reports)
+                                                          │
+                                                   React console (Vite)
+```
+
+The engine is model-agnostic: a detector adapter wraps ONNX Runtime, and the registry verifies
+weights (SHA-256) and licence before a model can be loaded.
+
+---
+
+## Product screenshots
+
+The full historical set is in [`docs/screenshots/`](docs/screenshots/).
+
+### Live Vision — real-time inference
+
+The Live Vision screenshot at the top of this page is the primary example: a **real 1080p street
+video** processed by the real CPU detector, showing 5 `person` detections, the measured processing
+FPS, inference latency, end-to-end P95 and the queue state.
+
+### Inspection — persisted tasks and runs
+
+![Inspection page with a persisted SQLite task](docs/screenshots/15-inspection-persisted.png)
+
+*Tasks stored in the local SQLite database with server-side filters, the selected task's detail
+(provenance `manual`) and the measured run history.*
+
+### Events — the inspection register
+
+![Events page with persisted inspection events](docs/screenshots/16-events-persisted.png)
+
+*Real inference events (`MODEL INFERENCE`) alongside operator findings (`MANUAL ENTRY`), with
+severity, disposition state, filters, pagination and a detail panel.*
+
+### Reports — measured results and export
+
+![Reports page with a single-run report](docs/screenshots/17-reports-run.png)
+
+*Per-run report with the measured statistics (frames, FPS, P95 inference and end-to-end latency), the
+source/model used, and the CSV / JSON export buttons.*
+
+### Models & Devices — verification and CPU inference
+
+![Models & Devices with the model registry and provider matrix](docs/screenshots/20-models-integrity.png)
+
+*The persisted model registry with integrity/licence verification, the execution-provider matrix (CPU
+available; CUDA/TensorRT/OpenVINO reported as unavailable with the reason) and the database backup
+panel.*
+
+### More views
+
+| Screen | What it shows |
+|---|---|
+| [System health](docs/screenshots/19-overview-health.png) | Startup checks, model directory, database and disk status on the Overview page |
+| [Paused session](docs/screenshots/13-live-vision-paused.png) | The pipeline paused with the frame held and the state shown |
+| [Model benchmark](docs/screenshots/14-models-benchmark.png) | Cold-start vs warm inference measurements |
+| [Responsive layout](docs/screenshots/07-responsive-900.png) | The console at a 900 px window width |
+| [Offline mode](docs/screenshots/10-offline-overview.png) | The console running with the edge service stopped |
+
+> Some legacy images under `docs/screenshots/` were taken with the project's **synthetic** demo media
+> (`demo-synthetic.mp4`, `demo-scene-wide.png`). Those are procedurally rendered scenes, **not**
+> real-world footage, and are deliberately **not** embedded in this README. See
+> [image credits](docs/assets/readme/IMAGE_CREDITS.md) for the provenance of every image.
 
 ## What works today (Phase 4 — release candidate)
 
@@ -133,11 +250,14 @@ These are measurements on one reference machine, not a guarantee for other hardw
 ### Install (once)
 
 ```powershell
-cd E:\AI-Robot\OpenInspectVision
+# Enter the cloned repository (any location works — the commands below are relative).
+cd OpenInspectVision
 
-# 1) Backend: isolated venv + pinned dependencies
-$py312 = "<path-to-python-3.12>\python.exe"
-& $py312 -m venv backend\.venv
+# 1) Backend: isolated venv + pinned dependencies.
+#    Use the Python 3.12 launcher already on PATH, or point -Path at any 3.12 install.
+$py312 = (Get-Command py -ErrorAction SilentlyContinue)
+if ($py312) { & py -3.12 -m venv backend\.venv }
+else        { python -m venv backend\.venv }   # python must be 3.12
 backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
 
 # 2) Model weights (licence-reviewed, SHA-256 verified)
@@ -314,6 +434,10 @@ Environment variables (all optional, prefix `OIV_`):
 | `OIV_EVENTS_MIN_CONFIDENCE` | `0.60` | Minimum detection score that can become an inspection event |
 | `OIV_EVENTS_MIN_INTERVAL_SEC` | `30` | Per-label debounce window inside one run |
 | `OIV_SEED_DEMO_DATA` | `0` | Seed demo records (`provenance=simulation`) on an empty database |
+
+## Author
+
+**Lei Meng** — [evangel2022@163.com](mailto:evangel2022@163.com)
 
 ## License
 
