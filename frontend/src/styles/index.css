@@ -1,0 +1,171 @@
+@import 'tailwindcss';
+/* Offline-first: fonts are bundled (SIL OFL), never fetched from a CDN. */
+@import '@fontsource-variable/inter/index.css';
+@import '@fontsource-variable/jetbrains-mono/index.css';
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * OpenInspect Vision — Industrial Intelligence Workstation design tokens.
+ * Deep graphite surfaces, teal / tech-blue brand accents, hairline borders.
+ */
+@theme {
+  --color-graphite-950: oklch(0.155 0.012 250);
+  --color-graphite-925: oklch(0.175 0.013 250);
+  --color-graphite-900: oklch(0.195 0.014 250);
+  --color-graphite-850: oklch(0.215 0.015 250);
+  --color-graphite-800: oklch(0.245 0.016 250);
+  --color-graphite-750: oklch(0.275 0.016 250);
+  --color-graphite-700: oklch(0.315 0.016 250);
+  --color-graphite-600: oklch(0.395 0.017 250);
+
+  --color-ink-100: oklch(0.965 0.005 250);
+  --color-ink-200: oklch(0.9 0.006 250);
+  --color-ink-300: oklch(0.805 0.008 250);
+  --color-ink-400: oklch(0.685 0.011 250);
+  --color-ink-500: oklch(0.585 0.013 250);
+  --color-ink-600: oklch(0.49 0.013 250);
+  --color-ink-700: oklch(0.4 0.012 250);
+
+  --color-teal-300: oklch(0.87 0.12 185);
+  --color-teal-400: oklch(0.79 0.14 185);
+  --color-teal-500: oklch(0.715 0.135 187);
+  --color-teal-600: oklch(0.62 0.121 190);
+  --color-teal-700: oklch(0.5 0.1 193);
+  --color-teal-950: oklch(0.27 0.05 195);
+
+  --color-blue-300: oklch(0.82 0.1 250);
+  --color-blue-400: oklch(0.74 0.13 252);
+  --color-blue-500: oklch(0.65 0.16 256);
+  --color-blue-600: oklch(0.56 0.17 258);
+  --color-blue-950: oklch(0.28 0.07 258);
+
+  --color-ok-400: oklch(0.8 0.16 152);
+  --color-ok-500: oklch(0.72 0.17 152);
+  --color-ok-950: oklch(0.3 0.07 152);
+
+  --color-warn-400: oklch(0.83 0.15 78);
+  --color-warn-500: oklch(0.78 0.16 72);
+  --color-warn-950: oklch(0.31 0.07 70);
+
+  --color-crit-400: oklch(0.7 0.2 22);
+  --color-crit-500: oklch(0.62 0.21 24);
+  --color-crit-950: oklch(0.3 0.09 22);
+
+  --color-info-400: oklch(0.78 0.11 215);
+  --color-info-500: oklch(0.7 0.12 218);
+  --color-info-950: oklch(0.29 0.05 218);
+
+  --color-line-strong: oklch(0.36 0.016 250);
+  --color-line: oklch(0.285 0.015 250);
+  --color-line-soft: oklch(0.235 0.014 250);
+
+  --font-sans:
+    'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei UI',
+    'Noto Sans SC', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+
+  --animate-pulse-soft: pulse-soft 2.4s ease-in-out infinite;
+  --animate-scan: scan 3.2s linear infinite;
+  --animate-blink: blink 1.6s steps(2, jump-none) infinite;
+}
+
+@keyframes pulse-soft {
+  0%,
+  100% {
+    opacity: 0.85;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@keyframes scan {
+  0% {
+    transform: translateY(-100%);
+  }
+  100% {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@keyframes oiv-slide-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+@layer base {
+  * {
+    border-color: var(--color-line);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-graphite-950 text-ink-200 antialiased;
+    font-feature-settings: 'ss01' on, 'cv11' on;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--color-graphite-700);
+    border-radius: 999px;
+    border: 3px solid var(--color-graphite-950);
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--color-graphite-600);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-teal-500);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: color-mix(in oklch, var(--color-teal-500) 35%, transparent);
+  }
+}
+
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@utility bg-grid {
+  background-image:
+    linear-gradient(to right, color-mix(in oklch, var(--color-graphite-700) 45%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in oklch, var(--color-graphite-700) 45%, transparent) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+select {
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238a97a6' stroke-width='1.4'%3E%3Cpath d='M4 6.5 8 10.5 12 6.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.5rem center;
+  background-size: 14px;
+}

@@ -1,0 +1,55 @@
+# Editor / OS
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+
+# Node
+node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+pnpm-debug.log*
+
+# Python
+backend/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Runtime data (created at runtime, never shipped)
+backend/data/
+artifacts/
+playwright-report/
+test-results/
+
+# Generated demo media (regenerable with scripts/make_demo_video.py)
+assets/generated/
+
+# Model weights: fetched at install time by scripts/fetch_models.py and verified by
+# SHA-256 (see MODEL_LICENSES.md). Keep them out of version control; release
+# archives either reference the fetch script or include the verified Apache-2.0
+# artifact with its license notice.
+backend/models/*.onnx
+backend/models/*.part
+# ...but never accept YOLO / Ultralytics artifacts, which are AGPL-3.0
+backend/models/*yolo*
+backend/models/*ultralytics*
+*.pt
+
+# Local overrides
+.env
+.env.local
+*.local
+
+# Phase 5: locally archived demo imagery removed from the release (licence
+# unverifiable) and generated release trees — never committed.
+artifacts/removed-coco-samples/
+artifacts/release/
+artifacts/rc-work/
+artifacts/clean-env/
+artifacts/phase5/

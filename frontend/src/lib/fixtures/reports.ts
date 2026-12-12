@@ -1,0 +1,55 @@
+import type { ReportRecord } from '../types'
+import { ago } from './time'
+
+export function fixtureReports(): ReportRecord[] {
+  return [
+    {
+      id: 'rpt-501',
+      title: 'Nightly leak inspection — draft',
+      taskId: 'task-2401',
+      taskCode: 'INS-2401',
+      routeName: 'Zone A · North Loop',
+      createdAt: ago(120),
+      rangeStart: ago(420),
+      rangeEnd: ago(0),
+      events: 2,
+      criticalEvents: 1,
+      evidenceCount: 2,
+      durationSec: 420,
+      formats: ['html', 'pdf'],
+      provenance: 'simulation',
+    },
+    {
+      id: 'rpt-500',
+      title: 'Storage rack sweep — shift summary',
+      taskId: 'task-2400',
+      taskCode: 'INS-2400',
+      routeName: 'Zone C · Storage Sweep',
+      createdAt: ago(4100),
+      rangeStart: ago(5400),
+      rangeEnd: ago(4200),
+      events: 3,
+      criticalEvents: 0,
+      evidenceCount: 2,
+      durationSec: 1200,
+      formats: ['html', 'pdf'],
+      provenance: 'simulation',
+    },
+    {
+      id: 'rpt-499',
+      title: 'Nightly leak inspection — shift summary',
+      taskId: 'task-2398',
+      taskCode: 'INS-2398',
+      routeName: 'Zone A · North Loop',
+      createdAt: ago(88700),
+      rangeStart: ago(90000),
+      rangeEnd: ago(88800),
+      events: 1,
+      criticalEvents: 0,
+      evidenceCount: 1,
+      durationSec: 1200,
+      formats: ['html', 'pdf'],
+      provenance: 'simulation',
+    },
+  ]
+}

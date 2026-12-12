@@ -1,0 +1,14 @@
+{
+  "name": "openinspect-vision-e2e",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Playwright end-to-end checks for the OpenInspect Vision console",
+  "scripts": {
+    "test": "playwright test",
+    "shots": "playwright test screenshots.spec.ts"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.54.0"
+  }
+}
